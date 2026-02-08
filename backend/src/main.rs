@@ -1,4 +1,9 @@
-use auth_template_backend::{app::AppState, config, routes};
+mod app;
+mod route_config;
+mod routes;
+
+use app::AppState;
+use auth_template_backend::config;
 use axum::{
     http::{
         header::{AUTHORIZATION, CONTENT_TYPE},
@@ -29,7 +34,7 @@ async fn main() {
         panic!("Invalid API configuration: {err}");
     });
 
-    let route_config = config::load_auth_route_config().unwrap_or_else(|err| {
+    let route_config = route_config::load_auth_route_config().unwrap_or_else(|err| {
         error!(error = %err, "Invalid auth route configuration");
         panic!("Invalid auth route configuration: {err}");
     });

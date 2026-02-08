@@ -11,7 +11,7 @@ This repository is intentionally project-agnostic and uses placeholders only.
 
 ## What You Get
 
-- `backend/`: Axum API with reusable auth module
+- `backend/`: reusable auth library crate + example Axum binary
 - `infra/pingora/`: HTTPS edge proxy (TLS termination, security headers, rate limit, body limit)
 - `docker-compose.yml`: local stack entrypoint
 - `docs/AUTH0_SETUP.md`: Auth0 requirements for any project
@@ -22,6 +22,16 @@ This repository is intentionally project-agnostic and uses placeholders only.
 
 The backend now exposes a reusable library crate: `auth_template_backend`.
 
+The crate is split as:
+
+- Library (`backend/src/lib.rs`): `auth` + `config` modules for reuse
+- Example binary (`backend/src/main.rs`): `app`, `routes`, route wiring, tracing/cors bootstrap
+
+Feature flags:
+
+- `server`: enables the example binary and server-only dependencies (`tower-http`, `dotenvy`, `tracing-subscriber`)
+- `dev-bypass`: enables local dev fallback in `AuthClaims` extractor (`X-User-Id`, optional `X-User-Role`)
+
 Key reusable APIs:
 
 - `auth::AuthContext`
@@ -29,6 +39,7 @@ Key reusable APIs:
 - `auth::AuthContextProvider`
 - `auth::AuthClaims`
 - `auth::M2MAuthClaims`
+- `auth::RoleMapper`
 
 Use it from another Axum service by implementing `AuthContextProvider` for your app state:
 
@@ -45,6 +56,18 @@ impl AuthContextProvider for AppState {
         &self.auth
     }
 }
+```
+
+Run example server binary:
+
+```bash
+cargo run --manifest-path backend/Cargo.toml --features server
+```
+
+Library-only check (no server deps):
+
+```bash
+cargo check --manifest-path backend/Cargo.toml
 ```
 
 ## Quick Start (Compose-First)
@@ -86,6 +109,8 @@ Route paths are configurable:
 
 - `AUTH_MOBILE_CHECK_PATH` (default `/auth/mobile-check`)
 - `AUTH_M2M_CHECK_PATH` (default `/auth/m2m-check`)
+
+These route path settings are intentionally handled in the example binary layer, not in the reusable library.
 
 ## Auth State Diagram
 

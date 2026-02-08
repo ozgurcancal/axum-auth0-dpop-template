@@ -1,4 +1,4 @@
-use crate::auth::{AuthContext, AuthContextProvider, AuthError};
+use auth_template_backend::auth::{AuthContext, AuthContextProvider, AuthError};
 
 #[derive(Clone)]
 pub struct AppState {

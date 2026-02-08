@@ -1,4 +1,4 @@
-use crate::auth::{AuthClaims, M2MAuthClaims};
+use auth_template_backend::auth::{AuthClaims, M2MAuthClaims};
 use axum::Json;
 use serde::Serialize;
 

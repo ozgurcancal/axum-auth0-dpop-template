@@ -28,6 +28,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::json;
 use serde_with::skip_serializing_none;
 use sha2::{Digest, Sha256};
+use std::fmt;
 use std::ops::Deref;
 use std::{
     collections::{HashMap, HashSet},
@@ -38,8 +39,24 @@ use std::{
 use tokio::sync::RwLock;
 use tracing::{debug, error, info, warn};
 
+// -- Context and extension hooks ------------------------------------------------
+
 pub trait AuthContextProvider {
     fn auth_context(&self) -> &AuthContext;
+}
+
+/// Hook for mapping OAuth scopes to service-specific roles.
+pub trait RoleMapper: Send + Sync {
+    fn roles_from_scopes(&self, scope: &str) -> HashSet<String>;
+}
+
+#[derive(Debug)]
+pub struct NoopRoleMapper;
+
+impl RoleMapper for NoopRoleMapper {
+    fn roles_from_scopes(&self, _scope: &str) -> HashSet<String> {
+        HashSet::new()
+    }
 }
 
 #[derive(Clone)]
@@ -49,6 +66,7 @@ pub struct AuthContext {
     jwks: Arc<RwLock<Option<JwkSet>>>,
     replay_cache: Arc<Mutex<HashMap<String, Instant>>>,
     replay_window: StdDuration,
+    role_mapper: Arc<dyn RoleMapper>,
 }
 
 impl AuthContext {
@@ -60,6 +78,7 @@ impl AuthContext {
             jwks: Arc::new(RwLock::new(None)),
             replay_cache: Arc::new(Mutex::new(HashMap::new())),
             replay_window: StdDuration::from_secs(300),
+            role_mapper: Arc::new(NoopRoleMapper),
             config,
         })
     }
@@ -72,6 +91,7 @@ impl AuthContext {
             jwks: Arc::new(RwLock::new(Some(jwks))),
             replay_cache: Arc::new(Mutex::new(HashMap::new())),
             replay_window: StdDuration::from_secs(300),
+            role_mapper: Arc::new(NoopRoleMapper),
             config,
         })
     }
@@ -80,6 +100,19 @@ impl AuthContext {
         let config = Auth0Config::from_env().map_err(AuthError::Configuration)?;
         Self::new(config)
     }
+
+    pub fn with_role_mapper(mut self, role_mapper: Arc<dyn RoleMapper>) -> Self {
+        self.role_mapper = role_mapper;
+        self
+    }
+
+    pub fn mapped_roles(&self, scope: Option<&str>) -> HashSet<String> {
+        scope
+            .map(|value| self.role_mapper.roles_from_scopes(value))
+            .unwrap_or_default()
+    }
+
+    // -- Token validation -------------------------------------------------------
 
     /// Validates a request from mobile clients (PKCE + DPoP flow).
     /// Requires DPoP proof if the token contains a `cnf` claim.
@@ -375,6 +408,8 @@ impl AuthContext {
     }
 }
 
+// -- Claims models --------------------------------------------------------------
+
 /// Claims from mobile client tokens (PKCE + DPoP flow).
 #[derive(Debug, Deserialize)]
 #[allow(dead_code)]
@@ -455,6 +490,8 @@ struct DpopClaims {
     pub ath: Option<String>,
 }
 
+// -- Error types ----------------------------------------------------------------
+
 #[derive(Debug)]
 pub enum AuthError {
     Configuration(String),
@@ -511,6 +548,23 @@ impl AuthError {
     }
 }
 
+impl fmt::Display for AuthError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.log_detail_message())
+    }
+}
+
+impl std::error::Error for AuthError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            AuthError::InvalidToken(err) | AuthError::InvalidJwk(err) => Some(err),
+            _ => None,
+        }
+    }
+}
+
+// -- Rejections -----------------------------------------------------------------
+
 #[derive(Debug)]
 pub enum AuthRejection {
     MissingAuthorization,
@@ -564,6 +618,11 @@ fn generic_error_message(status: StatusCode) -> &'static str {
     }
 }
 
+// -- Extractors -----------------------------------------------------------------
+
+/// Extractor for mobile/user access tokens issued via PKCE and optionally bound
+/// with DPoP. Use `M2MAuthClaims` for client-credentials (service-to-service)
+/// tokens.
 pub struct AuthClaims(pub AccessTokenClaims);
 
 impl Deref for AuthClaims {
@@ -585,16 +644,21 @@ where
         let method = parts.method.clone();
         let uri = parts.uri.clone();
 
-        let TypedHeader(Authorization(bearer)) =
-            TypedHeader::<Authorization<Bearer>>::from_request_parts(parts, state)
-                .await
-                .map_err(|rejection| {
-                    if rejection.is_missing() {
-                        AuthRejection::MissingAuthorization
-                    } else {
-                        AuthRejection::InvalidAuthorization(rejection.to_string())
-                    }
-                })?;
+        let bearer =
+            match TypedHeader::<Authorization<Bearer>>::from_request_parts(parts, state).await {
+                Ok(TypedHeader(Authorization(bearer))) => Some(bearer),
+                Err(rejection) if rejection.is_missing() => None,
+                Err(rejection) => {
+                    return Err(AuthRejection::InvalidAuthorization(rejection.to_string()))
+                }
+            };
+
+        let Some(bearer) = bearer else {
+            if let Some(claims) = extract_dev_bypass_claims(parts)? {
+                return Ok(Self(claims));
+            }
+            return Err(AuthRejection::MissingAuthorization);
+        };
 
         let dpop = match TypedHeader::<DPoP>::from_request_parts(parts, state).await {
             Ok(TypedHeader(dpop)) => Some(dpop),
@@ -656,6 +720,57 @@ where
     }
 }
 
+#[cfg(feature = "dev-bypass")]
+fn extract_dev_bypass_claims(parts: &Parts) -> Result<Option<AccessTokenClaims>, AuthRejection> {
+    let Some(user_id) = parts.headers.get("x-user-id") else {
+        return Ok(None);
+    };
+
+    let user_id = user_id
+        .to_str()
+        .map_err(|_| AuthRejection::InvalidAuthorization("invalid X-User-Id header".into()))?
+        .trim()
+        .to_string();
+    if user_id.is_empty() {
+        return Err(AuthRejection::InvalidAuthorization(
+            "empty X-User-Id header".to_string(),
+        ));
+    }
+
+    let scope = parts
+        .headers
+        .get("x-user-role")
+        .map(|value| {
+            value
+                .to_str()
+                .map_err(|_| {
+                    AuthRejection::InvalidAuthorization("invalid X-User-Role header".into())
+                })
+                .map(|role| role.trim().to_string())
+        })
+        .transpose()?
+        .filter(|role| !role.is_empty())
+        .map(|role| format!("role:{role}"));
+
+    let claims = AccessTokenClaims {
+        sub: user_id,
+        iss: "dev-bypass".to_string(),
+        aud: "dev-bypass".to_string(),
+        scope,
+        exp: (Utc::now() + Duration::hours(1)).timestamp(),
+        cnf: None,
+    };
+
+    Ok(Some(claims))
+}
+
+#[cfg(not(feature = "dev-bypass"))]
+fn extract_dev_bypass_claims(_parts: &Parts) -> Result<Option<AccessTokenClaims>, AuthRejection> {
+    Ok(None)
+}
+
+// -- DPoP -----------------------------------------------------------------------
+
 pub struct DPoP(pub String);
 
 impl Header for DPoP {
@@ -685,6 +800,8 @@ impl Header for DPoP {
         }
     }
 }
+
+// -- Auth0 config ---------------------------------------------------------------
 
 #[derive(Clone, Debug)]
 pub struct Auth0Config {
@@ -769,6 +886,8 @@ impl Auth0Config {
     }
 }
 
+// -- Internal helpers -----------------------------------------------------------
+
 fn expected_htu_variants(api_base: &str, api_port: u16, uri: &Uri) -> Vec<String> {
     let base = api_base.trim_end_matches('/');
     let path = uri
@@ -830,6 +949,8 @@ fn jwk_thumbprint(jwk: &Jwk) -> Result<String, AuthError> {
         )),
     }
 }
+
+// -- Tests ----------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
