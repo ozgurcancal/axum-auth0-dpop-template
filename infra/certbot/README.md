@@ -1,0 +1,1 @@
+Place ACME HTTP-01 challenge files here (e.g., `/.well-known/acme-challenge/<token>`). The Pingora edge container mounts this directory at `/var/www/certbot` and serves files under that path on port 80 without redirecting to HTTPS.

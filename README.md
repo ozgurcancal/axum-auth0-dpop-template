@@ -1,0 +1,104 @@
+# Axum Auth0 DPoP Template
+
+Reusable Rust template for building a secure API behind Pingora with:
+
+- Auth0 JWT validation (RS256 + JWKS)
+- DPoP validation for mobile/interactive clients
+- M2M client-credentials validation with required scope
+- Compose-first local setup (backend + edge)
+
+This repository is intentionally project-agnostic and uses placeholders only.
+
+## What You Get
+
+- `backend/`: Axum API with reusable auth module
+- `infra/pingora/`: HTTPS edge proxy (TLS termination, security headers, rate limit, body limit)
+- `docker-compose.yml`: local stack entrypoint
+- `docs/AUTH0_SETUP.md`: Auth0 requirements for any project
+- `docs/PINGORA_TLS_REQUIREMENTS.md`: certificate requirements for any project
+- `docs/PORTABILITY_CHECKLIST.md`: rename and sanitization checklist when adopting this template
+
+## Quick Start (Compose-First)
+
+1. Copy environment examples.
+
+```bash
+cp backend/.env.example backend/.env
+cp infra/pingora/.env.example infra/pingora/.env
+```
+
+2. Generate local development certificates.
+
+```bash
+./infra/pingora/certs/generate_mkcert.sh your-local-domain.test
+```
+
+3. Start the stack.
+
+```bash
+docker compose up --build
+```
+
+4. Verify health.
+
+```bash
+curl --insecure https://localhost/health
+```
+
+## Default API Endpoints
+
+- `GET /health` -> no auth
+- `GET /auth/mobile-check` -> mobile JWT + DPoP validation path
+- `GET /auth/m2m-check` -> M2M client credentials + scope validation path
+
+Route paths are configurable:
+
+- `AUTH_MOBILE_CHECK_PATH` (default `/auth/mobile-check`)
+- `AUTH_M2M_CHECK_PATH` (default `/auth/m2m-check`)
+
+## Core Environment Variables
+
+### Backend
+
+- `AUTH0_DOMAIN`
+- `AUTH0_AUDIENCE`
+- `AUTH0_ISSUER` (optional)
+- `M2M_REQUIRED_SCOPE` (default `write:events`)
+- `API_SCHEME`, `API_HOST`, `API_PORT`, `API_BIND_HOST`, `API_BIND_PORT`, `API_BASE_URL`
+- `AUTH_MOBILE_CHECK_PATH`, `AUTH_M2M_CHECK_PATH`
+
+### Pingora
+
+- `BACKEND_HOST`
+- `BACKEND_PORT`
+- `TLS_CERT_PATH`
+- `TLS_KEY_PATH`
+- `ACME_CHALLENGE_ROOT`
+- `RATE_LIMIT_REQUESTS` (optional)
+- `RATE_LIMIT_WINDOW_SECS` (optional)
+
+## Auth0 and TLS Requirements
+
+See:
+
+- `docs/AUTH0_SETUP.md`
+- `docs/PINGORA_TLS_REQUIREMENTS.md`
+
+These docs are written for adopting this template in a different project.
+
+## Helper Scripts
+
+- `backend/scripts/get_m2m_token.sh`: request an Auth0 client-credentials token
+- `backend/scripts/call_auth_checks.sh`: call health and auth-check endpoints
+- `scripts/precommit.sh`: fmt, clippy, tests for backend and Pingora
+
+## CI
+
+`/.github/workflows/rust-ci.yml` runs Rust checks for:
+
+- `backend/Cargo.toml`
+- `infra/pingora/Cargo.toml`
+
+## License
+
+MIT (`LICENSE`).

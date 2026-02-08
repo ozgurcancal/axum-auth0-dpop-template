@@ -1,0 +1,16 @@
+[package]
+name = "auth-template-edge"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+bytes = "1"
+async-trait = "0.1"
+env_logger = "0.11"
+http = "1"
+log = "0.4"
+pingora = { version = "0.6", features = ["proxy", "rustls"] }
+pingora-core = { version = "0.6", features = ["rustls"] }
+pingora-proxy = { version = "0.6", features = ["rustls"] }
+pingora-rustls = "0.6"
+rustls-pemfile = "2"

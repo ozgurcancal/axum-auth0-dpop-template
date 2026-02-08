@@ -1,0 +1,28 @@
+# TLS material and secrets
+infra/pingora/certs/*
+!infra/pingora/certs/README.md
+!infra/pingora/certs/generate_mkcert.sh
+*.pem
+*.key
+*.crt
+*.cer
+*.pfx
+*.p12
+*.der
+*.csr
+
+# Local env files
+.env
+.env.*
+!.env.example
+backend/.env
+infra/pingora/.env
+
+# Build artifacts
+target/
+backend/target/
+infra/pingora/target/
+
+# OS/editor artifacts
+.DS_Store
+.vscode/
