@@ -87,6 +87,40 @@ Route paths are configurable:
 - `AUTH_MOBILE_CHECK_PATH` (default `/auth/mobile-check`)
 - `AUTH_M2M_CHECK_PATH` (default `/auth/m2m-check`)
 
+## Auth State Diagram
+
+```mermaid
+stateDiagram-v2
+    [*] --> RequestReceived
+
+    RequestReceived --> HealthRoute: GET /health
+    RequestReceived --> MobileRoute: GET /auth/mobile-check
+    RequestReceived --> M2MRoute: GET /auth/m2m-check
+
+    HealthRoute --> OK: 200
+
+    MobileRoute --> MissingAuth: no Bearer token
+    MobileRoute --> JwtValidation: Bearer token present
+    JwtValidation --> Unauthorized: invalid JWT/JWKS/iss/aud/exp
+    JwtValidation --> DPoPRequired: cnf claim present
+    JwtValidation --> OK: cnf claim absent
+
+    DPoPRequired --> Unauthorized: missing DPoP header
+    DPoPRequired --> JktRequired: DPoP header present
+    JktRequired --> Unauthorized: missing cnf.jkt
+    JktRequired --> DPoPValidation: cnf.jkt present
+    DPoPValidation --> Unauthorized: invalid htm/htu/iat/jti/ath/jkt
+    DPoPValidation --> OK: proof valid
+
+    M2MRoute --> MissingAuth: no Bearer token
+    M2MRoute --> M2MValidation: Bearer token present
+    M2MValidation --> Unauthorized: invalid JWT or gty != client-credentials
+    M2MValidation --> Forbidden: missing required scope
+    M2MValidation --> OK: valid M2M token + scope
+
+    MissingAuth --> Unauthorized
+```
+
 ## Core Environment Variables
 
 ### Backend
