@@ -1,7 +1,7 @@
 use std::{env, net::SocketAddr};
 
 #[derive(Debug)]
-pub(crate) struct ApiConfig {
+pub struct ApiConfig {
     pub bind_host: String,
     pub bind_port: u16,
     pub public_port: u16,
@@ -9,7 +9,7 @@ pub(crate) struct ApiConfig {
 }
 
 impl ApiConfig {
-    pub(crate) fn socket_addr(&self) -> SocketAddr {
+    pub fn socket_addr(&self) -> SocketAddr {
         format!("{}:{}", self.bind_host, self.bind_port)
             .parse()
             .unwrap_or_else(|_| SocketAddr::from(([0, 0, 0, 0], self.bind_port)))
@@ -17,12 +17,12 @@ impl ApiConfig {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct AuthRouteConfig {
+pub struct AuthRouteConfig {
     pub mobile_check_path: String,
     pub m2m_check_path: String,
 }
 
-pub(crate) fn load_api_config() -> Result<ApiConfig, String> {
+pub fn load_api_config() -> Result<ApiConfig, String> {
     let public_host = env::var("API_HOST")
         .unwrap_or_else(|_| "127.0.0.1".into())
         .trim()
@@ -97,7 +97,7 @@ pub(crate) fn load_api_config() -> Result<ApiConfig, String> {
     })
 }
 
-pub(crate) fn load_auth_route_config() -> Result<AuthRouteConfig, String> {
+pub fn load_auth_route_config() -> Result<AuthRouteConfig, String> {
     let mobile_check_path = load_route_path("AUTH_MOBILE_CHECK_PATH", "/auth/mobile-check")?;
     let m2m_check_path = load_route_path("AUTH_M2M_CHECK_PATH", "/auth/m2m-check")?;
 

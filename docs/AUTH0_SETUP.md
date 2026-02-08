@@ -36,7 +36,7 @@ The backend validates:
 - `aud` audience
 - `exp` expiration
 - DPoP proof consistency (`htm`, `htu`, `iat`, `jti`, optional `ath`)
-- `cnf.jkt` thumbprint binding when present
+- mandatory `cnf.jkt` thumbprint binding for DPoP-bound access tokens
 
 ### M2M route (`/auth/m2m-check` default)
 

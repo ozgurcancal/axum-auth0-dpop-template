@@ -1,18 +1,24 @@
-use crate::auth::{AuthContext, AuthError};
+use crate::auth::{AuthContext, AuthContextProvider, AuthError};
 
 #[derive(Clone)]
-pub(crate) struct AppState {
+pub struct AppState {
     auth: AuthContext,
 }
 
 impl AppState {
-    pub(crate) fn new() -> Result<Self, AuthError> {
+    pub fn new() -> Result<Self, AuthError> {
         Ok(Self {
-            auth: AuthContext::new()?,
+            auth: AuthContext::from_env()?,
         })
     }
 
-    pub(crate) fn auth(&self) -> &AuthContext {
+    pub fn auth(&self) -> &AuthContext {
         &self.auth
+    }
+}
+
+impl AuthContextProvider for AppState {
+    fn auth_context(&self) -> &AuthContext {
+        self.auth()
     }
 }

@@ -55,6 +55,7 @@ dependencies = [
  "serde_with",
  "sha2",
  "tokio",
+ "tower",
  "tower-http 0.5.2",
  "tracing",
  "tracing-subscriber",

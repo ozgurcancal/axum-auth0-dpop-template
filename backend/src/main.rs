@@ -1,9 +1,4 @@
-mod app;
-mod auth;
-mod config;
-mod routes;
-
-use app::AppState;
+use auth_template_backend::{app::AppState, config, routes};
 use axum::{
     http::{
         header::{AUTHORIZATION, CONTENT_TYPE},

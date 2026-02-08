@@ -3,6 +3,10 @@ name = "auth-template-backend"
 version = "0.1.0"
 edition = "2021"
 
+[lib]
+name = "auth_template_backend"
+path = "src/lib.rs"
+
 [dependencies]
 axum = { version = "0.7", features = ["json"] }
 axum-extra = { version = "0.9", features = ["typed-header"] }
@@ -21,3 +25,6 @@ sha2 = "0.10"
 dotenvy = "0.15"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+tower = "0.5"

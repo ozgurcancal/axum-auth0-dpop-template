@@ -3,12 +3,12 @@ use axum::Json;
 use serde::Serialize;
 
 #[derive(Serialize)]
-pub(crate) struct HealthResponse {
+pub struct HealthResponse {
     status: &'static str,
 }
 
 #[derive(Serialize)]
-pub(crate) struct MobileCheckResponse {
+pub struct MobileCheckResponse {
     sub: String,
     iss: String,
     aud: String,
@@ -18,7 +18,7 @@ pub(crate) struct MobileCheckResponse {
 }
 
 #[derive(Serialize)]
-pub(crate) struct M2MCheckResponse {
+pub struct M2MCheckResponse {
     sub: String,
     iss: String,
     aud: String,
@@ -28,11 +28,11 @@ pub(crate) struct M2MCheckResponse {
     azp: Option<String>,
 }
 
-pub(crate) async fn health() -> Json<HealthResponse> {
+pub async fn health() -> Json<HealthResponse> {
     Json(HealthResponse { status: "ok" })
 }
 
-pub(crate) async fn mobile_check(claims: AuthClaims) -> Json<MobileCheckResponse> {
+pub async fn mobile_check(claims: AuthClaims) -> Json<MobileCheckResponse> {
     Json(MobileCheckResponse {
         sub: claims.sub.clone(),
         iss: claims.iss.clone(),
@@ -43,7 +43,7 @@ pub(crate) async fn mobile_check(claims: AuthClaims) -> Json<MobileCheckResponse
     })
 }
 
-pub(crate) async fn m2m_check(claims: M2MAuthClaims) -> Json<M2MCheckResponse> {
+pub async fn m2m_check(claims: M2MAuthClaims) -> Json<M2MCheckResponse> {
     Json(M2MCheckResponse {
         sub: claims.sub.clone(),
         iss: claims.iss.clone(),

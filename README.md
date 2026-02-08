@@ -18,14 +18,45 @@ This repository is intentionally project-agnostic and uses placeholders only.
 - `docs/PINGORA_TLS_REQUIREMENTS.md`: certificate requirements for any project
 - `docs/PORTABILITY_CHECKLIST.md`: rename and sanitization checklist when adopting this template
 
+## Reusable Crate Usage
+
+The backend now exposes a reusable library crate: `auth_template_backend`.
+
+Key reusable APIs:
+
+- `auth::AuthContext`
+- `auth::Auth0Config`
+- `auth::AuthContextProvider`
+- `auth::AuthClaims`
+- `auth::M2MAuthClaims`
+
+Use it from another Axum service by implementing `AuthContextProvider` for your app state:
+
+```rust
+use auth_template_backend::auth::{AuthClaims, AuthContext, AuthContextProvider};
+
+#[derive(Clone)]
+struct AppState {
+    auth: AuthContext,
+}
+
+impl AuthContextProvider for AppState {
+    fn auth_context(&self) -> &AuthContext {
+        &self.auth
+    }
+}
+```
+
 ## Quick Start (Compose-First)
 
 1. Copy environment examples.
 
 ```bash
-cp backend/.env.example backend/.env
-cp infra/pingora/.env.example infra/pingora/.env
+cp backend/.env.template backend/.env
+cp infra/pingora/.env.template infra/pingora/.env
 ```
+
+`*.env.example` files are kept as distributable samples and mirror the template values.
 
 2. Generate local development certificates.
 
@@ -91,6 +122,16 @@ These docs are written for adopting this template in a different project.
 - `backend/scripts/get_m2m_token.sh`: request an Auth0 client-credentials token
 - `backend/scripts/call_auth_checks.sh`: call health and auth-check endpoints
 - `scripts/precommit.sh`: fmt, clippy, tests for backend and Pingora
+
+## Integration Test Env
+
+Backend integration tests load environment in this order:
+
+1. `backend/tests/.env`
+2. `backend/tests/.env.template`
+3. `backend/tests/.env.example`
+
+Use `backend/tests/.env.template` as the editable template for test JWT/DPoP fixtures.
 
 ## CI
 

@@ -15,6 +15,10 @@ infra/pingora/certs/*
 .env
 .env.*
 !.env.example
+!backend/.env.template
+!infra/pingora/.env.template
+!backend/tests/.env.example
+!backend/tests/.env.template
 backend/.env
 infra/pingora/.env
 
