@@ -23,6 +23,7 @@ This repository is a Cargo workspace — project-agnostic and uses placeholders 
 ```mermaid
 sequenceDiagram
     participant Client as Mobile Client
+    participant M2M as M2M Service
     participant Edge as Pingora Edge Proxy
     participant API as Axum Backend
     participant Auth as auth-lib (AuthContext)
@@ -54,8 +55,6 @@ sequenceDiagram
     Edge-->>Client: 200 OK
 
     Note over Client,Auth0: Flow 2 — Machine-to-Machine (Client Credentials)
-
-    participant M2M as M2M Service
 
     M2M->>Auth0: POST /oauth/token<br/>client_id + client_secret + audience
     Auth0-->>M2M: Access Token (gty=client-credentials)
