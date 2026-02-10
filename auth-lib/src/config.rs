@@ -172,7 +172,7 @@ mod tests {
             "AUTH_MOBILE_CHECK_PATH",
             "AUTH_M2M_CHECK_PATH",
         ] {
-            env::remove_var(key);
+            unsafe { env::remove_var(key) };
         }
     }
 
@@ -192,7 +192,7 @@ mod tests {
     fn load_api_config_rejects_invalid_scheme() {
         let _guard = ENV_GUARD.lock().unwrap();
         reset_env();
-        env::set_var("API_SCHEME", "ftp");
+        unsafe { env::set_var("API_SCHEME", "ftp") };
 
         let err = load_api_config().unwrap_err();
         reset_env();
@@ -207,12 +207,14 @@ mod tests {
     fn load_api_config_ignores_unresolved_api_base_url() {
         let _guard = ENV_GUARD.lock().unwrap();
         reset_env();
-        env::set_var("API_BIND_PORT", "8081");
-        env::set_var("API_PORT", "8081");
-        env::set_var(
-            "API_BASE_URL",
-            "$(HTTPS_SCHEME):$(SLASH)$(SLASH)127.0.0.1:8081",
-        );
+        unsafe {
+            env::set_var("API_BIND_PORT", "8081");
+            env::set_var("API_PORT", "8081");
+            env::set_var(
+                "API_BASE_URL",
+                "$(HTTPS_SCHEME):$(SLASH)$(SLASH)127.0.0.1:8081",
+            );
+        }
 
         let config = load_api_config().expect("config loads with placeholder API_BASE_URL");
         assert_eq!(config.base_url, "https://127.0.0.1:8081");

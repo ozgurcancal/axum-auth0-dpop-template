@@ -923,8 +923,10 @@ fn m2m_client_new_succeeds_with_valid_params() {
 #[test]
 fn load_api_config_returns_defaults() {
     // Remove env vars so defaults kick in
-    std::env::remove_var("API_BASE_URL");
-    std::env::remove_var("API_HOST");
+    unsafe {
+        std::env::remove_var("API_BASE_URL");
+        std::env::remove_var("API_HOST");
+    }
     let config = load_api_config().expect("default config");
     assert!(!config.base_url.is_empty());
     assert!(config.public_port > 0);
@@ -932,8 +934,10 @@ fn load_api_config_returns_defaults() {
 
 #[test]
 fn load_auth_route_config_returns_defaults() {
-    std::env::remove_var("AUTH_MOBILE_CHECK_PATH");
-    std::env::remove_var("AUTH_M2M_CHECK_PATH");
+    unsafe {
+        std::env::remove_var("AUTH_MOBILE_CHECK_PATH");
+        std::env::remove_var("AUTH_M2M_CHECK_PATH");
+    }
     let config = load_auth_route_config().expect("default route config");
     assert!(!config.mobile_check_path.is_empty());
     assert!(!config.m2m_check_path.is_empty());
