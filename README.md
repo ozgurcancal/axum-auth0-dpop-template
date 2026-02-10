@@ -1,50 +1,38 @@
 # Axum Auth0 DPoP Template
 
-Reusable Rust template for building a secure API behind Pingora with:
+Reusable Rust **library + template** for building secure APIs with Auth0:
 
-- Auth0 JWT validation (RS256 + JWKS)
-- DPoP validation for mobile/interactive clients
-- M2M client-credentials validation with required scope
-- Compose-first local setup (backend + edge)
+- **`auth-lib/`** — Standalone, configurable authentication library (`axum-auth0-dpop`)
+  - Auth0 JWT validation (RS256 + JWKS auto-refresh)
+  - DPoP proof validation for mobile/interactive clients (RFC 9449)
+  - M2M client-credentials validation with configurable required scopes
+  - Outbound M2M token client with automatic caching
+  - Generic `AuthContextProvider` trait — works with any Axum state type
+  - Redacted error responses (never leaks internal details to clients)
+  - Optional `dev-bypass` feature for local development
+  - Configurable audience validation (on by default)
+  - Example role/scope mapping (easy to customize)
+- **`backend/`** — Demo Axum server showing how to consume the library
+- **`infra/pingora/`** — HTTPS edge proxy (TLS termination, security headers, rate limit)
+- **`docker-compose.yml`** — Local stack entrypoint
 
-This repository is intentionally project-agnostic and uses placeholders only.
+This repository is a Cargo workspace — project-agnostic and uses placeholders only.
 
-## What You Get
+## Using the Library
 
-- `backend/`: reusable auth library crate + example Axum binary
-- `infra/pingora/`: HTTPS edge proxy (TLS termination, security headers, rate limit, body limit)
-- `docker-compose.yml`: local stack entrypoint
-- `docs/AUTH0_SETUP.md`: Auth0 requirements for any project
-- `docs/PINGORA_TLS_REQUIREMENTS.md`: certificate requirements for any project
-- `docs/PORTABILITY_CHECKLIST.md`: rename and sanitization checklist when adopting this template
+Add to your `Cargo.toml`:
 
-## Reusable Crate Usage
+```toml
+[dependencies]
+axum-auth0-dpop = { git = "https://github.com/ozgurcancal/axum-auth0-dpop-template", path = "auth-lib" }
+# Enable dev bypass for local development:
+# axum-auth0-dpop = { git = "...", path = "auth-lib", features = ["dev-bypass"] }
+```
 
-The backend now exposes a reusable library crate: `auth_template_backend`.
-
-The crate is split as:
-
-- Library (`backend/src/lib.rs`): `auth` + `config` modules for reuse
-- Example binary (`backend/src/main.rs`): `app`, `routes`, route wiring, tracing/cors bootstrap
-
-Feature flags:
-
-- `server`: enables the example binary and server-only dependencies (`tower-http`, `dotenvy`, `tracing-subscriber`)
-- `dev-bypass`: enables local dev fallback in `AuthClaims` extractor (`X-User-Id`, optional `X-User-Role`)
-
-Key reusable APIs:
-
-- `auth::AuthContext`
-- `auth::Auth0Config`
-- `auth::AuthContextProvider`
-- `auth::AuthClaims`
-- `auth::M2MAuthClaims`
-- `auth::RoleMapper`
-
-Use it from another Axum service by implementing `AuthContextProvider` for your app state:
+Implement `AuthContextProvider` on your app state:
 
 ```rust
-use auth_template_backend::auth::{AuthClaims, AuthContext, AuthContextProvider};
+use axum_auth0_dpop::{AuthContext, AuthContextProvider};
 
 #[derive(Clone)]
 struct AppState {
@@ -58,16 +46,18 @@ impl AuthContextProvider for AppState {
 }
 ```
 
-Run example server binary:
+Then use the extractors in your handlers:
 
-```bash
-cargo run --manifest-path backend/Cargo.toml --features server
-```
+```rust
+use axum_auth0_dpop::{AuthClaims, M2MAuthClaims};
 
-Library-only check (no server deps):
+async fn protected(claims: AuthClaims) -> String {
+    format!("Hello, {}!", claims.sub)
+}
 
-```bash
-cargo check --manifest-path backend/Cargo.toml
+async fn m2m_endpoint(claims: M2MAuthClaims) -> String {
+    format!("M2M caller: {}", claims.sub)
+}
 ```
 
 ## Quick Start (Compose-First)
@@ -75,11 +65,9 @@ cargo check --manifest-path backend/Cargo.toml
 1. Copy environment examples.
 
 ```bash
-cp backend/.env.template backend/.env
-cp infra/pingora/.env.template infra/pingora/.env
+cp backend/.env.example backend/.env
+cp infra/pingora/.env.example infra/pingora/.env
 ```
-
-`*.env.example` files are kept as distributable samples and mirror the template values.
 
 2. Generate local development certificates.
 
@@ -101,103 +89,88 @@ curl --insecure https://localhost/health
 
 ## Default API Endpoints
 
-- `GET /health` -> no auth
-- `GET /auth/mobile-check` -> mobile JWT + DPoP validation path
-- `GET /auth/m2m-check` -> M2M client credentials + scope validation path
+- `GET /health` — no auth
+- `GET /auth/mobile-check` — mobile JWT + DPoP validation
+- `GET /auth/m2m-check` — M2M client credentials + scope validation
 
-Route paths are configurable:
-
-- `AUTH_MOBILE_CHECK_PATH` (default `/auth/mobile-check`)
-- `AUTH_M2M_CHECK_PATH` (default `/auth/m2m-check`)
-
-These route path settings are intentionally handled in the example binary layer, not in the reusable library.
-
-## Auth State Diagram
-
-```mermaid
-stateDiagram-v2
-    [*] --> RequestReceived
-
-    RequestReceived --> HealthRoute: GET /health
-    RequestReceived --> MobileRoute: GET /auth/mobile-check
-    RequestReceived --> M2MRoute: GET /auth/m2m-check
-
-    HealthRoute --> OK: 200
-
-    MobileRoute --> MissingAuth: no Bearer token
-    MobileRoute --> JwtValidation: Bearer token present
-    JwtValidation --> Unauthorized: invalid JWT/JWKS/iss/aud/exp
-    JwtValidation --> DPoPRequired: cnf claim present
-    JwtValidation --> OK: cnf claim absent
-
-    DPoPRequired --> Unauthorized: missing DPoP header
-    DPoPRequired --> JktRequired: DPoP header present
-    JktRequired --> Unauthorized: missing cnf.jkt
-    JktRequired --> DPoPValidation: cnf.jkt present
-    DPoPValidation --> Unauthorized: invalid htm/htu/iat/jti/ath/jkt
-    DPoPValidation --> OK: proof valid
-
-    M2MRoute --> MissingAuth: no Bearer token
-    M2MRoute --> M2MValidation: Bearer token present
-    M2MValidation --> Unauthorized: invalid JWT or gty != client-credentials
-    M2MValidation --> Forbidden: missing required scope
-    M2MValidation --> OK: valid M2M token + scope
-
-    MissingAuth --> Unauthorized
-```
+Route paths are configurable via `AUTH_MOBILE_CHECK_PATH` and `AUTH_M2M_CHECK_PATH`.
 
 ## Core Environment Variables
 
-### Backend
+### Auth Library (`auth-lib`)
 
-- `AUTH0_DOMAIN`
-- `AUTH0_AUDIENCE`
-- `AUTH0_ISSUER` (optional)
-- `M2M_REQUIRED_SCOPE` (default `write:events`)
-- `API_SCHEME`, `API_HOST`, `API_PORT`, `API_BIND_HOST`, `API_BIND_PORT`, `API_BASE_URL`
-- `AUTH_MOBILE_CHECK_PATH`, `AUTH_M2M_CHECK_PATH`
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `AUTH0_DOMAIN` | Yes | — | Auth0 tenant domain |
+| `AUTH0_AUDIENCE` | No | — | API identifier for audience validation |
+| `AUTH0_ISSUER` | No | `https://{domain}/` | Token issuer URL |
+| `VALIDATE_AUDIENCE` | No | `true` | Enable/disable audience validation |
+| `M2M_REQUIRED_SCOPE` | No | `write:events` | Required scope for M2M tokens |
+| `ENABLE_M2M_VALIDATION` | No | `false` | Enable M2M validation endpoint |
+| `API_SCHEME` | No | `https` | URL scheme |
+| `API_HOST` | No | `127.0.0.1` | Public hostname |
+| `API_PORT` | No | `443` | Public port |
+| `API_BIND_HOST` | No | `0.0.0.0` | Bind address |
+| `API_BIND_PORT` | No | `8081` | Bind port |
+| `API_BASE_URL` | No | derived | Override full base URL |
+
+### Backend (demo)
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `AUTH_MOBILE_CHECK_PATH` | `/auth/mobile-check` | Mobile check route |
+| `AUTH_M2M_CHECK_PATH` | `/auth/m2m-check` | M2M check route |
 
 ### Pingora
 
-- `BACKEND_HOST`
-- `BACKEND_PORT`
-- `TLS_CERT_PATH`
-- `TLS_KEY_PATH`
-- `ACME_CHALLENGE_ROOT`
-- `RATE_LIMIT_REQUESTS` (optional)
-- `RATE_LIMIT_WINDOW_SECS` (optional)
+| Variable | Description |
+|----------|-------------|
+| `BACKEND_HOST` | Backend hostname |
+| `BACKEND_PORT` | Backend port |
+| `TLS_CERT_PATH` | TLS certificate path |
+| `TLS_KEY_PATH` | TLS key path |
+| `ACME_CHALLENGE_ROOT` | ACME challenge directory |
+| `RATE_LIMIT_REQUESTS` | Rate limit (optional) |
+| `RATE_LIMIT_WINDOW_SECS` | Rate limit window (optional) |
 
-## Auth0 and TLS Requirements
+## Workspace Structure
 
-See:
+```
+Cargo.toml              # Workspace root
+auth-lib/               # Reusable auth library (axum-auth0-dpop)
+  src/
+    lib.rs              # Public API exports
+    auth.rs             # JWT, DPoP, extractors, AuthContextProvider trait
+    config.rs           # API config, route config
+    m2m_client.rs       # Outbound M2M token client with caching
+    roles.rs            # Example role/scope mapping (customize this)
+backend/                # Demo Axum server
+  src/
+    main.rs             # Server entrypoint
+    app.rs              # AppState + AuthContextProvider impl
+    routes.rs           # Example route handlers
+infra/pingora/          # Pingora HTTPS edge proxy
+docs/                   # Auth0 setup, TLS, portability guides
+```
 
-- `docs/AUTH0_SETUP.md`
-- `docs/PINGORA_TLS_REQUIREMENTS.md`
+## Dev Bypass
 
-These docs are written for adopting this template in a different project.
+Enable the `dev-bypass` feature to skip JWT validation during local development.
+Send `X-User-Id` and `X-User-Role` headers instead:
+
+```bash
+curl -H "X-User-Id: test-user-123" -H "X-User-Role: admin" http://localhost:8081/auth/mobile-check
+```
 
 ## Helper Scripts
 
-- `backend/scripts/get_m2m_token.sh`: request an Auth0 client-credentials token
-- `backend/scripts/call_auth_checks.sh`: call health and auth-check endpoints
-- `scripts/precommit.sh`: fmt, clippy, tests for backend and Pingora
-
-## Integration Test Env
-
-Backend integration tests load environment in this order:
-
-1. `backend/tests/.env`
-2. `backend/tests/.env.template`
-3. `backend/tests/.env.example`
-
-Use `backend/tests/.env.template` as the editable template for test JWT/DPoP fixtures.
+- `backend/scripts/get_m2m_token.sh` — request an Auth0 client-credentials token
+- `backend/scripts/call_auth_checks.sh` — call health and auth-check endpoints
+- `scripts/precommit.sh` — fmt, clippy, tests for the entire workspace
 
 ## CI
 
-`/.github/workflows/rust-ci.yml` runs Rust checks for:
-
-- `backend/Cargo.toml`
-- `infra/pingora/Cargo.toml`
+`.github/workflows/rust-ci.yml` runs format, clippy, and tests across the entire Cargo workspace.
 
 ## License
 

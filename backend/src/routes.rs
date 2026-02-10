@@ -1,14 +1,14 @@
-use auth_template_backend::auth::{AuthClaims, M2MAuthClaims};
 use axum::Json;
+use axum_auth0_dpop::{AuthClaims, M2MAuthClaims};
 use serde::Serialize;
 
 #[derive(Serialize)]
-pub struct HealthResponse {
+pub(crate) struct HealthResponse {
     status: &'static str,
 }
 
 #[derive(Serialize)]
-pub struct MobileCheckResponse {
+pub(crate) struct MobileCheckResponse {
     sub: String,
     iss: String,
     aud: String,
@@ -18,7 +18,7 @@ pub struct MobileCheckResponse {
 }
 
 #[derive(Serialize)]
-pub struct M2MCheckResponse {
+pub(crate) struct M2MCheckResponse {
     sub: String,
     iss: String,
     aud: String,
@@ -28,11 +28,11 @@ pub struct M2MCheckResponse {
     azp: Option<String>,
 }
 
-pub async fn health() -> Json<HealthResponse> {
+pub(crate) async fn health() -> Json<HealthResponse> {
     Json(HealthResponse { status: "ok" })
 }
 
-pub async fn mobile_check(claims: AuthClaims) -> Json<MobileCheckResponse> {
+pub(crate) async fn mobile_check(claims: AuthClaims) -> Json<MobileCheckResponse> {
     Json(MobileCheckResponse {
         sub: claims.sub.clone(),
         iss: claims.iss.clone(),
@@ -43,7 +43,7 @@ pub async fn mobile_check(claims: AuthClaims) -> Json<MobileCheckResponse> {
     })
 }
 
-pub async fn m2m_check(claims: M2MAuthClaims) -> Json<M2MCheckResponse> {
+pub(crate) async fn m2m_check(claims: M2MAuthClaims) -> Json<M2MCheckResponse> {
     Json(M2MCheckResponse {
         sub: claims.sub.clone(),
         iss: claims.iss.clone(),

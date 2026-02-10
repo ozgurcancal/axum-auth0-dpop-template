@@ -25,6 +25,7 @@ infra/pingora/.env
 # Build artifacts
 target/
 backend/target/
+auth-lib/target/
 infra/pingora/target/
 
 # OS/editor artifacts

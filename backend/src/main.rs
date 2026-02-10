@@ -1,9 +1,7 @@
 mod app;
-mod route_config;
 mod routes;
 
 use app::AppState;
-use auth_template_backend::config;
 use axum::{
     http::{
         header::{AUTHORIZATION, CONTENT_TYPE},
@@ -13,6 +11,7 @@ use axum::{
     routing::get,
     Router,
 };
+use axum_auth0_dpop::config::{load_api_config, load_auth_route_config};
 use axum_extra::headers::HeaderName;
 use dotenvy::dotenv;
 use std::sync::Once;
@@ -29,12 +28,12 @@ async fn main() {
     dotenv().ok();
     init_tracing();
 
-    let api_config = config::load_api_config().unwrap_or_else(|err| {
+    let api_config = load_api_config().unwrap_or_else(|err| {
         error!(error = %err, "Invalid API configuration");
         panic!("Invalid API configuration: {err}");
     });
 
-    let route_config = route_config::load_auth_route_config().unwrap_or_else(|err| {
+    let route_config = load_auth_route_config().unwrap_or_else(|err| {
         error!(error = %err, "Invalid auth route configuration");
         panic!("Invalid auth route configuration: {err}");
     });

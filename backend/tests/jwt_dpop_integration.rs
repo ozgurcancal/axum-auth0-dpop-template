@@ -1,10 +1,10 @@
-use auth_template_backend::auth::{Auth0Config, AuthClaims, AuthContext, AuthContextProvider};
 use axum::{
     body::{to_bytes, Body},
     http::{Method, Request, StatusCode},
     routing::get,
     Router,
 };
+use axum_auth0_dpop::auth::{Auth0Config, AuthClaims, AuthContext, AuthContextProvider};
 use base64::{
     engine::general_purpose::STANDARD, engine::general_purpose::URL_SAFE_NO_PAD, Engine as _,
 };
@@ -184,11 +184,13 @@ fn test_router() -> Router {
     let test_env = env_config();
     let config = Auth0Config::new(
         &test_env.auth0_domain,
-        &test_env.auth0_audience,
         &test_env.auth0_issuer,
+        Some(test_env.auth0_audience.clone()),
+        true,
         &test_env.api_base,
         test_env.api_port,
         "write:events",
+        false,
     )
     .expect("valid config");
     let jwks = JwkSet {

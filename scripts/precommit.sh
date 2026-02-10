@@ -1,14 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-echo "Running backend checks..."
-cargo fmt --manifest-path backend/Cargo.toml --all -- --check
-cargo clippy --manifest-path backend/Cargo.toml --all-targets --all-features -- -D warnings
-cargo test --manifest-path backend/Cargo.toml
-
-echo "Running edge checks..."
-cargo fmt --manifest-path infra/pingora/Cargo.toml --all -- --check
-cargo clippy --manifest-path infra/pingora/Cargo.toml --all-targets --all-features -- -D warnings
-cargo test --manifest-path infra/pingora/Cargo.toml
+echo "Running workspace checks..."
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo test --workspace --all-features
 
 echo "Precommit checks passed."

@@ -12,15 +12,8 @@ env:
 
 jobs:
   rust-checks:
-    name: Rust checks (${{ matrix.name }})
+    name: Rust workspace checks
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        include:
-          - name: Backend
-            manifest: backend/Cargo.toml
-          - name: Pingora edge
-            manifest: infra/pingora/Cargo.toml
 
     steps:
       - name: Checkout repository
@@ -35,16 +28,13 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: |
-            backend -> backend/target
-            infra/pingora -> infra/pingora/target
           shared-key: rust
 
       - name: Format check
-        run: cargo fmt --manifest-path ${{ matrix.manifest }} --all -- --check
+        run: cargo fmt --all -- --check
 
       - name: Clippy
-        run: cargo clippy --manifest-path ${{ matrix.manifest }} --all-targets --all-features --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
       - name: Tests
-        run: cargo test --manifest-path ${{ matrix.manifest }} --locked
+        run: cargo test --workspace --all-features

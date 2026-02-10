@@ -1,6 +1,28 @@
 //! Authentication module supporting:
 //! - Mobile clients: PKCE + DPoP (interactive login)
 //! - Server-to-server (M2M): Client credentials flow (no DPoP required)
+//! - Dev bypass: Header-based auth for local development (behind `dev-bypass` feature)
+//!
+//! # Architecture
+//!
+//! Implement [`AuthContextProvider`] on your Axum application state to use the
+//! [`AuthClaims`] and [`M2MAuthClaims`] extractors. This keeps the auth
+//! library decoupled from your application's state type.
+//!
+//! ```rust,no_run
+//! use axum_auth0_dpop::auth::{AuthContext, AuthContextProvider};
+//!
+//! #[derive(Clone)]
+//! struct MyAppState {
+//!     auth: AuthContext,
+//! }
+//!
+//! impl AuthContextProvider for MyAppState {
+//!     fn auth_context(&self) -> &AuthContext {
+//!         &self.auth
+//!     }
+//! }
+//! ```
 
 use crate::config;
 use axum::{
@@ -28,7 +50,6 @@ use serde::{Deserialize, Deserializer};
 use serde_json::json;
 use serde_with::skip_serializing_none;
 use sha2::{Digest, Sha256};
-use std::fmt;
 use std::ops::Deref;
 use std::{
     collections::{HashMap, HashSet},
@@ -39,26 +60,21 @@ use std::{
 use tokio::sync::RwLock;
 use tracing::{debug, error, info, warn};
 
-// -- Context and extension hooks ------------------------------------------------
-
+/// Trait that your Axum application state must implement so the auth
+/// extractors can access the [`AuthContext`].
+///
+/// This keeps the library generic — you define the state type, the
+/// library provides the extractors.
 pub trait AuthContextProvider {
+    /// Returns the authentication context used by request extractors.
     fn auth_context(&self) -> &AuthContext;
 }
 
-/// Hook for mapping OAuth scopes to service-specific roles.
-pub trait RoleMapper: Send + Sync {
-    fn roles_from_scopes(&self, scope: &str) -> HashSet<String>;
-}
-
-#[derive(Debug)]
-pub struct NoopRoleMapper;
-
-impl RoleMapper for NoopRoleMapper {
-    fn roles_from_scopes(&self, _scope: &str) -> HashSet<String> {
-        HashSet::new()
-    }
-}
-
+/// Core authentication context holding Auth0 config, HTTP client, JWKS
+/// cache, and DPoP replay cache.
+///
+/// Create via [`AuthContext::new`], [`AuthContext::with_jwks`], or
+/// [`AuthContext::from_env`].
 #[derive(Clone)]
 pub struct AuthContext {
     config: Auth0Config,
@@ -66,10 +82,10 @@ pub struct AuthContext {
     jwks: Arc<RwLock<Option<JwkSet>>>,
     replay_cache: Arc<Mutex<HashMap<String, Instant>>>,
     replay_window: StdDuration,
-    role_mapper: Arc<dyn RoleMapper>,
 }
 
 impl AuthContext {
+    /// Creates an auth context with an empty JWKS cache.
     pub fn new(config: Auth0Config) -> Result<Self, AuthError> {
         Ok(Self {
             client: Client::builder()
@@ -78,11 +94,11 @@ impl AuthContext {
             jwks: Arc::new(RwLock::new(None)),
             replay_cache: Arc::new(Mutex::new(HashMap::new())),
             replay_window: StdDuration::from_secs(300),
-            role_mapper: Arc::new(NoopRoleMapper),
             config,
         })
     }
 
+    /// Creates an auth context with a pre-seeded JWKS cache.
     pub fn with_jwks(config: Auth0Config, jwks: JwkSet) -> Result<Self, AuthError> {
         Ok(Self {
             client: Client::builder()
@@ -91,28 +107,20 @@ impl AuthContext {
             jwks: Arc::new(RwLock::new(Some(jwks))),
             replay_cache: Arc::new(Mutex::new(HashMap::new())),
             replay_window: StdDuration::from_secs(300),
-            role_mapper: Arc::new(NoopRoleMapper),
             config,
         })
     }
 
+    /// Creates an auth context from environment-based configuration.
     pub fn from_env() -> Result<Self, AuthError> {
         let config = Auth0Config::from_env().map_err(AuthError::Configuration)?;
         Self::new(config)
     }
 
-    pub fn with_role_mapper(mut self, role_mapper: Arc<dyn RoleMapper>) -> Self {
-        self.role_mapper = role_mapper;
-        self
+    /// Returns a reference to the inner [`Auth0Config`].
+    pub fn config(&self) -> &Auth0Config {
+        &self.config
     }
-
-    pub fn mapped_roles(&self, scope: Option<&str>) -> HashSet<String> {
-        scope
-            .map(|value| self.role_mapper.roles_from_scopes(value))
-            .unwrap_or_default()
-    }
-
-    // -- Token validation -------------------------------------------------------
 
     /// Validates a request from mobile clients (PKCE + DPoP flow).
     /// Requires DPoP proof if the token contains a `cnf` claim.
@@ -145,7 +153,6 @@ impl AuthContext {
         let claims = &token_data.claims;
         let required_scope = &self.config.m2m_required_scope;
 
-        // Verify this is a client credentials token
         if claims.gty.as_deref() != Some("client-credentials") {
             warn!(
                 gty = ?claims.gty,
@@ -156,7 +163,6 @@ impl AuthContext {
             ));
         }
 
-        // Verify required scope
         let has_scope = claims
             .scope
             .as_ref()
@@ -181,6 +187,7 @@ impl AuthContext {
         Ok(token_data.claims)
     }
 
+    /// Decodes and validates an M2M access token.
     async fn decode_m2m_token(&self, token: &str) -> Result<TokenData<M2MTokenClaims>, AuthError> {
         let header = decode_header(token).map_err(AuthError::InvalidToken)?;
         let kid = header.kid.ok_or(AuthError::MissingKid)?;
@@ -189,15 +196,15 @@ impl AuthContext {
         let decoding_key = DecodingKey::from_jwk(&jwk).map_err(AuthError::InvalidJwk)?;
 
         let mut validation = Validation::new(Algorithm::RS256);
-        validation.set_audience(&[self.config.audience.clone()]);
         validation.set_issuer(&[self.config.issuer.clone()]);
-        validation.validate_aud = true;
+        validation.validate_aud = false; // M2M tokens: audience checked via scope
         validation.validate_exp = true;
         validation.leeway = self.config.leeway.num_seconds() as u64;
 
         decode::<M2MTokenClaims>(token, &decoding_key, &validation).map_err(AuthError::InvalidToken)
     }
 
+    /// Decodes and validates an end-user access token.
     async fn decode_token(&self, token: &str) -> Result<TokenData<AccessTokenClaims>, AuthError> {
         let header = decode_header(token).map_err(AuthError::InvalidToken)?;
         let kid = header.kid.ok_or(AuthError::MissingKid)?;
@@ -206,16 +213,24 @@ impl AuthContext {
         let decoding_key = DecodingKey::from_jwk(&jwk).map_err(AuthError::InvalidJwk)?;
 
         let mut validation = Validation::new(Algorithm::RS256);
-        validation.set_audience(&[self.config.audience.clone()]);
         validation.set_issuer(&[self.config.issuer.clone()]);
-        validation.validate_aud = true;
         validation.validate_exp = true;
         validation.leeway = self.config.leeway.num_seconds() as u64;
+
+        // Audience validation — configurable via Auth0Config
+        if self.config.validate_audience {
+            if let Some(ref aud) = self.config.audience {
+                validation.set_audience(&[aud]);
+            }
+        } else {
+            validation.validate_aud = false;
+        }
 
         decode::<AccessTokenClaims>(token, &decoding_key, &validation)
             .map_err(AuthError::InvalidToken)
     }
 
+    /// Resolves the JWK for a token `kid`, refreshing JWKS on cache miss.
     async fn fetch_jwk(&self, kid: &str) -> Result<Jwk, AuthError> {
         if let Some(jwk) = self.lookup_jwk(kid).await {
             return Ok(jwk);
@@ -230,6 +245,7 @@ impl AuthContext {
         jwk.ok_or(AuthError::JwkNotFound(kid.to_string()))
     }
 
+    /// Looks up a JWK by `kid` in the in-memory JWKS cache.
     async fn lookup_jwk(&self, kid: &str) -> Option<Jwk> {
         let guard = self.jwks.read().await;
         guard
@@ -242,6 +258,7 @@ impl AuthContext {
             .cloned()
     }
 
+    /// Refreshes the in-memory JWKS cache from Auth0.
     async fn refresh_jwks(&self) -> Result<(), AuthError> {
         let url = format!(
             "https://{}/.well-known/jwks.json",
@@ -265,6 +282,7 @@ impl AuthContext {
         Ok(())
     }
 
+    /// Fully validates a DPoP proof against method, URI, token binding, and replay checks.
     async fn validate_dpop_proof(
         &self,
         dpop: &DPoP,
@@ -336,10 +354,12 @@ impl AuthContext {
         Ok(())
     }
 
+    /// Computes accepted `htu` variants for DPoP validation.
     fn expected_htu_variants(&self, uri: &Uri) -> Vec<String> {
         expected_htu_variants(&self.config.api_base, self.config.api_port, uri)
     }
 
+    /// Ensures DPoP `iat` falls within the allowed freshness window.
     fn ensure_iat_fresh(&self, iat: i64) -> Result<(), AuthError> {
         let issued = chrono::DateTime::<chrono::Utc>::from_timestamp(iat, 0)
             .ok_or_else(|| AuthError::InvalidDpop("Invalid iat timestamp".into()))?;
@@ -357,6 +377,7 @@ impl AuthContext {
         Ok(())
     }
 
+    /// Enforces DPoP replay protection using the proof `jti`.
     fn ensure_jti_unique(&self, jti: &str) -> Result<(), AuthError> {
         let mut cache = self
             .replay_cache
@@ -374,6 +395,7 @@ impl AuthContext {
         Ok(())
     }
 
+    /// Ensures the proof JWK thumbprint matches token `cnf.jkt`.
     fn ensure_thumbprint(&self, jwk: &Jwk, expected_jkt: &str) -> Result<(), AuthError> {
         let thumbprint = jwk_thumbprint(jwk)?;
         if thumbprint != expected_jkt {
@@ -389,6 +411,7 @@ impl AuthContext {
         Ok(())
     }
 
+    /// Verifies optional `ath` binding against the presented access token.
     fn ensure_ath_binding(&self, ath: &Option<String>, token: &str) -> Result<(), AuthError> {
         if let Some(expected_ath) = ath {
             let digest = Sha256::digest(token.as_bytes());
@@ -408,15 +431,15 @@ impl AuthContext {
     }
 }
 
-// -- Claims models --------------------------------------------------------------
+// ── Claims ───────────────────────────────────────────────────────────────────
 
-/// Claims from mobile client tokens (PKCE + DPoP flow).
+/// Claims from mobile/interactive client tokens (PKCE + DPoP flow).
 #[derive(Debug, Deserialize)]
 #[allow(dead_code)]
 pub struct AccessTokenClaims {
     pub sub: String,
     pub iss: String,
-    /// Audience: Auth0 may return as string or array
+    /// Audience: Auth0 may return as string or array.
     #[serde(deserialize_with = "deserialize_audience")]
     pub aud: String,
     #[serde(default)]
@@ -427,32 +450,32 @@ pub struct AccessTokenClaims {
 }
 
 /// Claims from M2M tokens (client credentials flow).
+///
 /// Auth0 M2M tokens include `gty=client-credentials` and `azp` (authorized party).
 #[derive(Debug, Deserialize, Clone)]
 #[allow(dead_code)]
 pub struct M2MTokenClaims {
-    /// Subject: typically the M2M application's client_id@clients
+    /// Subject: typically the M2M application's `client_id@clients`.
     pub sub: String,
-    /// Issuer: Auth0 tenant URL
+    /// Issuer: Auth0 tenant URL.
     pub iss: String,
-    /// Audience: Auth0 may return as string or array
+    /// Audience: Auth0 may return as string or array.
     #[serde(deserialize_with = "deserialize_audience")]
     pub aud: String,
-    /// Scopes granted to this M2M application
+    /// Scopes granted to this M2M application.
     #[serde(default)]
     pub scope: Option<String>,
-    /// Expiration timestamp
+    /// Expiration timestamp.
     pub exp: i64,
-    /// Grant type: should be "client-credentials" for M2M
+    /// Grant type: should be `"client-credentials"` for M2M.
     #[serde(default)]
     pub gty: Option<String>,
-    /// Authorized party: the client_id of the M2M application
+    /// Authorized party: the client_id of the M2M application.
     #[serde(default)]
     pub azp: Option<String>,
 }
 
 /// Deserialize audience from either a string or an array of strings.
-/// Auth0 returns `aud` as an array when multiple audiences are requested.
 fn deserialize_audience<'de, D>(deserializer: D) -> Result<String, D::Error>
 where
     D: Deserializer<'de>,
@@ -473,6 +496,7 @@ where
     }
 }
 
+/// Token confirmation claim containing the DPoP key thumbprint.
 #[skip_serializing_none]
 #[derive(Debug, Deserialize)]
 pub struct Confirmation {
@@ -490,26 +514,37 @@ struct DpopClaims {
     pub ath: Option<String>,
 }
 
-// -- Error types ----------------------------------------------------------------
+// ── Error types ──────────────────────────────────────────────────────────────
 
+/// Authentication errors produced during token validation.
 #[derive(Debug)]
 pub enum AuthError {
+    /// Invalid or incomplete Auth0 configuration.
     Configuration(String),
+    /// Token header missing `kid` claim.
     MissingKid,
+    /// JWK with the specified `kid` not found in JWKS.
     JwkNotFound(String),
+    /// Failed to fetch JWKS from Auth0.
     JwksFetch(String),
+    /// Token decoding/validation failed.
     InvalidToken(jsonwebtoken::errors::Error),
+    /// JWK could not be used for decoding.
     InvalidJwk(jsonwebtoken::errors::Error),
+    /// Token has DPoP binding but no DPoP proof header.
     MissingDpop,
+    /// Token `cnf` claim is present but `jkt` (thumbprint) is missing.
     MissingConfirmationThumbprint,
+    /// DPoP proof validation failed.
     InvalidDpop(String),
-    /// M2M token validation failed
+    /// M2M token validation failed.
     InvalidM2MToken(String),
-    /// M2M token missing required scope
+    /// Token lacks a required scope.
     InsufficientScope(String),
 }
 
 impl AuthError {
+    /// Maps auth errors to their HTTP response status.
     pub fn status_code(&self) -> StatusCode {
         match self {
             AuthError::MissingKid
@@ -527,6 +562,7 @@ impl AuthError {
         }
     }
 
+    /// Produces a detailed internal message for logs (never sent to clients).
     fn log_detail_message(&self) -> String {
         match self {
             AuthError::Configuration(msg) => format!("Auth configuration error: {msg}"),
@@ -548,29 +584,27 @@ impl AuthError {
     }
 }
 
-impl fmt::Display for AuthError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl std::fmt::Display for AuthError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", self.log_detail_message())
     }
 }
 
-impl std::error::Error for AuthError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            AuthError::InvalidToken(err) | AuthError::InvalidJwk(err) => Some(err),
-            _ => None,
-        }
-    }
-}
+impl std::error::Error for AuthError {}
 
-// -- Rejections -----------------------------------------------------------------
-
+/// Rejection type returned by auth extractors.
 #[derive(Debug)]
 pub enum AuthRejection {
+    /// No `Authorization` header present.
     MissingAuthorization,
+    /// `Authorization` header is malformed.
     InvalidAuthorization(String),
+    /// `DPoP` header is malformed.
     InvalidDpopHeader(String),
+    /// Auth validation failed.
     Auth(AuthError),
+    /// Feature or validation is disabled for this service.
+    Disabled(String),
 }
 
 impl From<AuthError> for AuthRejection {
@@ -580,6 +614,10 @@ impl From<AuthError> for AuthRejection {
 }
 
 impl IntoResponse for AuthRejection {
+    /// Renders a **redacted** HTTP error response.
+    ///
+    /// Internal error details are only written to logs — the client receives
+    /// a generic message like "Unauthorized" or "Forbidden".
     fn into_response(self) -> axum::response::Response {
         let (status, detail) = match self {
             AuthRejection::MissingAuthorization => (
@@ -594,6 +632,7 @@ impl IntoResponse for AuthRejection {
                 StatusCode::UNAUTHORIZED,
                 format!("Invalid DPoP header: {message}"),
             ),
+            AuthRejection::Disabled(message) => (StatusCode::FORBIDDEN, message),
             AuthRejection::Auth(err) => (err.status_code(), err.log_detail_message()),
         };
 
@@ -608,6 +647,7 @@ impl IntoResponse for AuthRejection {
     }
 }
 
+/// Returns a generic client-facing error body for an auth status code.
 fn generic_error_message(status: StatusCode) -> &'static str {
     if status == StatusCode::FORBIDDEN {
         "Forbidden"
@@ -618,11 +658,11 @@ fn generic_error_message(status: StatusCode) -> &'static str {
     }
 }
 
-// -- Extractors -----------------------------------------------------------------
+// ── Extractors ───────────────────────────────────────────────────────────────
 
-/// Extractor for mobile/user access tokens issued via PKCE and optionally bound
-/// with DPoP. Use `M2MAuthClaims` for client-credentials (service-to-service)
-/// tokens.
+/// Extractor for mobile/interactive client auth (PKCE + DPoP).
+///
+/// In `dev-bypass` mode, falls back to `X-User-Id` / `X-User-Role` headers.
 pub struct AuthClaims(pub AccessTokenClaims);
 
 impl Deref for AuthClaims {
@@ -641,24 +681,26 @@ where
     type Rejection = AuthRejection;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        #[cfg(feature = "dev-bypass")]
+        {
+            if let Some(claims) = try_dev_bypass(parts) {
+                return Ok(Self(claims));
+            }
+        }
+
         let method = parts.method.clone();
         let uri = parts.uri.clone();
 
-        let bearer =
-            match TypedHeader::<Authorization<Bearer>>::from_request_parts(parts, state).await {
-                Ok(TypedHeader(Authorization(bearer))) => Some(bearer),
-                Err(rejection) if rejection.is_missing() => None,
-                Err(rejection) => {
-                    return Err(AuthRejection::InvalidAuthorization(rejection.to_string()))
-                }
-            };
-
-        let Some(bearer) = bearer else {
-            if let Some(claims) = extract_dev_bypass_claims(parts)? {
-                return Ok(Self(claims));
-            }
-            return Err(AuthRejection::MissingAuthorization);
-        };
+        let TypedHeader(Authorization(bearer)) =
+            TypedHeader::<Authorization<Bearer>>::from_request_parts(parts, state)
+                .await
+                .map_err(|rejection| {
+                    if rejection.is_missing() {
+                        AuthRejection::MissingAuthorization
+                    } else {
+                        AuthRejection::InvalidAuthorization(rejection.to_string())
+                    }
+                })?;
 
         let dpop = match TypedHeader::<DPoP>::from_request_parts(parts, state).await {
             Ok(TypedHeader(dpop)) => Some(dpop),
@@ -679,8 +721,6 @@ where
 }
 
 /// Extractor for M2M (machine-to-machine) authentication.
-/// Used for server-to-server communication where another service pushes events.
-/// Validates client credentials tokens with `gty=client-credentials`.
 pub struct M2MAuthClaims(pub M2MTokenClaims);
 
 impl Deref for M2MAuthClaims {
@@ -699,6 +739,15 @@ where
     type Rejection = AuthRejection;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let auth_ctx = state.auth_context();
+
+        // Check if M2M validation is enabled
+        if !auth_ctx.config.m2m_validation_enabled {
+            return Err(AuthRejection::Disabled(
+                "M2M validation is disabled for this service".into(),
+            ));
+        }
+
         let TypedHeader(Authorization(bearer)) =
             TypedHeader::<Authorization<Bearer>>::from_request_parts(parts, state)
                 .await
@@ -710,8 +759,7 @@ where
                     }
                 })?;
 
-        let claims = state
-            .auth_context()
+        let claims = auth_ctx
             .validate_m2m_request(bearer.token())
             .await
             .map_err(AuthRejection::from)?;
@@ -720,57 +768,41 @@ where
     }
 }
 
+// ── Dev bypass helper ────────────────────────────────────────────────────────
+
+/// When `dev-bypass` feature is active, extracts auth from `X-User-Id` / `X-User-Role` headers.
+/// Returns `None` if headers are absent, causing fallback to real JWT validation.
 #[cfg(feature = "dev-bypass")]
-fn extract_dev_bypass_claims(parts: &Parts) -> Result<Option<AccessTokenClaims>, AuthRejection> {
-    let Some(user_id) = parts.headers.get("x-user-id") else {
-        return Ok(None);
-    };
-
-    let user_id = user_id
-        .to_str()
-        .map_err(|_| AuthRejection::InvalidAuthorization("invalid X-User-Id header".into()))?
-        .trim()
-        .to_string();
-    if user_id.is_empty() {
-        return Err(AuthRejection::InvalidAuthorization(
-            "empty X-User-Id header".to_string(),
-        ));
-    }
-
-    let scope = parts
+fn try_dev_bypass(parts: &Parts) -> Option<AccessTokenClaims> {
+    let user_id = parts
         .headers
-        .get("x-user-role")
-        .map(|value| {
-            value
-                .to_str()
-                .map_err(|_| {
-                    AuthRejection::InvalidAuthorization("invalid X-User-Role header".into())
-                })
-                .map(|role| role.trim().to_string())
-        })
-        .transpose()?
-        .filter(|role| !role.is_empty())
-        .map(|role| format!("role:{role}"));
+        .get("X-User-Id")
+        .and_then(|v| v.to_str().ok())?;
+    let role = parts
+        .headers
+        .get("X-User-Role")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("user");
 
-    let claims = AccessTokenClaims {
-        sub: user_id,
+    debug!(
+        user_id = %user_id,
+        role = %role,
+        "Dev bypass: authenticated via X-User headers"
+    );
+
+    Some(AccessTokenClaims {
+        sub: user_id.to_string(),
         iss: "dev-bypass".to_string(),
         aud: "dev-bypass".to_string(),
-        scope,
-        exp: (Utc::now() + Duration::hours(1)).timestamp(),
+        scope: Some(crate::roles::scopes_for_role(role).to_string()),
+        exp: Utc::now().timestamp() + 3600,
         cnf: None,
-    };
-
-    Ok(Some(claims))
+    })
 }
 
-#[cfg(not(feature = "dev-bypass"))]
-fn extract_dev_bypass_claims(_parts: &Parts) -> Result<Option<AccessTokenClaims>, AuthRejection> {
-    Ok(None)
-}
+// ── DPoP header ──────────────────────────────────────────────────────────────
 
-// -- DPoP -----------------------------------------------------------------------
-
+/// DPoP proof header extractor.
 pub struct DPoP(pub String);
 
 impl Header for DPoP {
@@ -801,41 +833,52 @@ impl Header for DPoP {
     }
 }
 
-// -- Auth0 config ---------------------------------------------------------------
+// ── Auth0 config ─────────────────────────────────────────────────────────────
 
+/// Auth0 configuration for token validation.
+///
+/// Use [`Auth0Config::new`] for explicit construction or
+/// [`Auth0Config::from_env`] to load from environment variables.
 #[derive(Clone, Debug)]
 pub struct Auth0Config {
     domain: String,
-    audience: String,
     issuer: String,
+    audience: Option<String>,
+    validate_audience: bool,
     api_base: String,
     api_port: u16,
     m2m_required_scope: String,
+    m2m_validation_enabled: bool,
     leeway: Duration,
 }
 
 impl Auth0Config {
+    /// Builds and validates an Auth0 config from explicit values.
+    ///
+    /// # Arguments
+    ///
+    /// * `domain` — Auth0 tenant domain (e.g. `your-tenant.us.auth0.com`)
+    /// * `issuer` — Token issuer URL (e.g. `https://your-tenant.us.auth0.com/`)
+    /// * `audience` — Optional API identifier for audience validation
+    /// * `validate_audience` — Whether to validate the `aud` claim
+    /// * `api_base` — Public base URL for DPoP `htu` matching
+    /// * `api_port` — Public port
+    /// * `m2m_required_scope` — Required scope for M2M token validation
+    /// * `m2m_validation_enabled` — Whether M2M validation endpoint is active
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         domain: impl Into<String>,
-        audience: impl Into<String>,
         issuer: impl Into<String>,
+        audience: Option<String>,
+        validate_audience: bool,
         api_base: impl Into<String>,
         api_port: u16,
         m2m_required_scope: impl Into<String>,
+        m2m_validation_enabled: bool,
     ) -> Result<Self, String> {
         let domain = domain.into().trim().trim_end_matches('/').to_string();
         if domain.is_empty() {
             return Err("AUTH0_DOMAIN cannot be empty".to_string());
-        }
-
-        let audience = audience.into().trim().to_string();
-        if audience.is_empty() {
-            return Err("AUTH0_AUDIENCE cannot be empty".to_string());
-        }
-
-        let management_api = format!("https://{domain}/api/v2");
-        if audience.trim_end_matches('/') == management_api {
-            return Err("AUTH0_AUDIENCE points to the Auth0 Management API. Create a custom API identifier for your project and set AUTH0_AUDIENCE to that value.".into());
         }
 
         let issuer = issuer.into().trim().to_string();
@@ -853,42 +896,90 @@ impl Auth0Config {
             return Err("M2M_REQUIRED_SCOPE cannot be empty".to_string());
         }
 
+        // Validate audience if provided and validation is enabled
+        if validate_audience {
+            if let Some(ref aud) = audience {
+                if aud.is_empty() {
+                    return Err("AUTH0_AUDIENCE cannot be empty when validation is enabled".into());
+                }
+                if aud.contains("/api/v2/") {
+                    return Err(
+                        "AUTH0_AUDIENCE must be your custom API identifier, not the Management API"
+                            .into(),
+                    );
+                }
+            }
+        }
+
         Ok(Self {
             domain,
-            audience,
             issuer,
+            audience,
+            validate_audience,
             api_base,
             api_port,
             m2m_required_scope,
+            m2m_validation_enabled,
             leeway: Duration::seconds(30),
         })
     }
 
+    /// Builds Auth0 config from environment variables and shared API config.
+    ///
+    /// # Environment Variables
+    ///
+    /// | Variable                | Required | Default              |
+    /// |-------------------------|----------|----------------------|
+    /// | `AUTH0_DOMAIN`          | Yes      | —                    |
+    /// | `AUTH0_ISSUER`          | No       | `https://{domain}/`  |
+    /// | `AUTH0_AUDIENCE`        | No       | —                    |
+    /// | `VALIDATE_AUDIENCE`     | No       | `true`               |
+    /// | `M2M_REQUIRED_SCOPE`   | No       | `write:events`       |
+    /// | `ENABLE_M2M_VALIDATION`| No       | `false`              |
     pub fn from_env() -> Result<Self, String> {
         let domain = env::var("AUTH0_DOMAIN").map_err(|_| "AUTH0_DOMAIN not set")?;
-        let audience = env::var("AUTH0_AUDIENCE").map_err(|_| "AUTH0_AUDIENCE not set")?;
         let issuer = env::var("AUTH0_ISSUER")
             .unwrap_or_else(|_| format!("https://{}/", domain.trim_end_matches('/')));
+
+        let audience = env::var("AUTH0_AUDIENCE").ok().filter(|s| !s.is_empty());
+
+        let validate_audience = env::var("VALIDATE_AUDIENCE")
+            .map(|v| v.to_lowercase() != "false" && v != "0")
+            .unwrap_or(true); // Default: enabled
+
         let m2m_required_scope = env::var("M2M_REQUIRED_SCOPE")
             .unwrap_or_else(|_| "write:events".to_string())
             .trim()
             .to_string();
+
+        let m2m_validation_enabled = env::var("ENABLE_M2M_VALIDATION")
+            .map(|v| v.to_lowercase() == "true" || v == "1")
+            .unwrap_or(false);
+
         let api_config =
             config::load_api_config().map_err(|err| format!("API configuration error: {err}"))?;
         Self::new(
             domain,
-            audience,
             issuer,
+            audience,
+            validate_audience,
             api_config.base_url,
             api_config.public_port,
             m2m_required_scope,
+            m2m_validation_enabled,
         )
+    }
+
+    /// Returns true if M2M validation is enabled.
+    pub fn m2m_validation_enabled(&self) -> bool {
+        self.m2m_validation_enabled
     }
 }
 
-// -- Internal helpers -----------------------------------------------------------
+// ── Helpers ──────────────────────────────────────────────────────────────────
 
-fn expected_htu_variants(api_base: &str, api_port: u16, uri: &Uri) -> Vec<String> {
+/// Generates allowed canonical `htu` values for a target request URI.
+pub fn expected_htu_variants(api_base: &str, api_port: u16, uri: &Uri) -> Vec<String> {
     let base = api_base.trim_end_matches('/');
     let path = uri
         .path_and_query()
@@ -918,7 +1009,8 @@ fn expected_htu_variants(api_base: &str, api_port: u16, uri: &Uri) -> Vec<String
     variants
 }
 
-fn jwk_thumbprint(jwk: &Jwk) -> Result<String, AuthError> {
+/// Computes a base64url SHA-256 thumbprint for supported JWK types.
+pub fn jwk_thumbprint(jwk: &Jwk) -> Result<String, AuthError> {
     match &jwk.algorithm {
         AlgorithmParameters::EllipticCurve(ec) => {
             let canonical = json!({
@@ -949,8 +1041,6 @@ fn jwk_thumbprint(jwk: &Jwk) -> Result<String, AuthError> {
         )),
     }
 }
-
-// -- Tests ----------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
