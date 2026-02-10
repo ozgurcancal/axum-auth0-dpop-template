@@ -1,18 +1,17 @@
 use axum::{
-    body::{to_bytes, Body},
+    Router,
+    body::{Body, to_bytes},
     http::{Method, Request, StatusCode},
     routing::get,
-    Router,
 };
 use axum_auth0_dpop::auth::{Auth0Config, AuthClaims, AuthContext, AuthContextProvider};
 use base64::{
-    engine::general_purpose::STANDARD, engine::general_purpose::URL_SAFE_NO_PAD, Engine as _,
+    Engine as _, engine::general_purpose::STANDARD, engine::general_purpose::URL_SAFE_NO_PAD,
 };
 use chrono::Utc;
 use jsonwebtoken::{
-    encode,
+    Algorithm, EncodingKey, Header, encode,
     jwk::{AlgorithmParameters, Jwk, JwkSet},
-    Algorithm, EncodingKey, Header,
 };
 use once_cell::sync::Lazy;
 use serde::Serialize;

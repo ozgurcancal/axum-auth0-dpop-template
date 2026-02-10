@@ -3,13 +3,13 @@ mod routes;
 
 use app::AppState;
 use axum::{
+    Router,
     http::{
-        header::{AUTHORIZATION, CONTENT_TYPE},
         Method, StatusCode,
+        header::{AUTHORIZATION, CONTENT_TYPE},
     },
     response::IntoResponse,
     routing::get,
-    Router,
 };
 use axum_auth0_dpop::config::{load_api_config, load_auth_route_config};
 use axum_extra::headers::HeaderName;

@@ -28,21 +28,20 @@ use crate::config;
 use axum::{
     async_trait,
     extract::FromRequestParts,
-    http::{request::Parts, Method, StatusCode, Uri},
+    http::{Method, StatusCode, Uri, request::Parts},
     response::IntoResponse,
 };
 use axum_extra::{
     extract::TypedHeader,
     headers::{
-        authorization::Bearer, Authorization, Error as HeaderError, Header, HeaderName, HeaderValue,
+        Authorization, Error as HeaderError, Header, HeaderName, HeaderValue, authorization::Bearer,
     },
 };
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{Duration, Utc};
 use jsonwebtoken::{
-    decode, decode_header,
+    Algorithm, DecodingKey, TokenData, Validation, decode, decode_header,
     jwk::{AlgorithmParameters, Jwk, JwkSet},
-    Algorithm, DecodingKey, TokenData, Validation,
 };
 use once_cell::sync::Lazy;
 use reqwest::Client;

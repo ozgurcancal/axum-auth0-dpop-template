@@ -4,22 +4,21 @@
 //! RSA keys are generated at test time and injected via `AuthContext::with_jwks`.
 
 use axum::{
-    body::{to_bytes, Body},
+    Router,
+    body::{Body, to_bytes},
     http::{Method, Request, StatusCode},
     routing::get,
-    Router,
 };
 use axum_auth0_dpop::auth::{
     Auth0Config, AuthClaims, AuthContext, AuthContextProvider, M2MAuthClaims,
 };
 use axum_auth0_dpop::config::{load_api_config, load_auth_route_config};
 use axum_auth0_dpop::m2m_client::{M2MClientError, M2MTokenClient};
-use axum_auth0_dpop::roles::{has_role, roles_from_scopes, Role};
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use axum_auth0_dpop::roles::{Role, has_role, roles_from_scopes};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use jsonwebtoken::{
-    encode,
+    Algorithm, EncodingKey, Header, encode,
     jwk::{AlgorithmParameters, Jwk, JwkSet},
-    Algorithm, EncodingKey, Header,
 };
 use serde::Serialize;
 use serde_json::json;

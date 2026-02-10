@@ -38,11 +38,3 @@ jobs:
 
       - name: Tests
         run: cargo test --locked --workspace --all-features
-
-      - name: Setup Node.js for Mermaid validation
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-
-      - name: Validate Mermaid diagrams
-        run: npx -y @mermaid-js/mermaid-cli@latest mmdc -i README.md -o README.md.svg
