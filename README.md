@@ -18,6 +18,61 @@ Reusable Rust **library + template** for building secure APIs with Auth0:
 
 This repository is a Cargo workspace — project-agnostic and uses placeholders only.
 
+## Authentication Flows
+
+```mermaid
+sequenceDiagram
+    participant Client as Mobile Client
+    participant Edge as Pingora Edge Proxy
+    participant API as Axum Backend
+    participant Auth as auth-lib (AuthContext)
+    participant Auth0 as Auth0 IdP
+
+    Note over Client,Auth0: Flow 1 — Mobile / Interactive (PKCE + DPoP)
+
+    Client->>Auth0: Authorization Code + PKCE
+    Auth0-->>Client: Access Token (with cnf.jkt claim)
+
+    Client->>Edge: GET /protected<br/>Authorization: Bearer {token}<br/>DPoP: {proof}
+    Edge->>Edge: TLS termination, rate limit,<br/>security headers
+    Edge->>API: Forward request
+
+    API->>Auth: AuthClaims extractor
+    Auth->>Auth: Extract Bearer token + DPoP header
+
+    alt JWKS not cached
+        Auth->>Auth0: GET /.well-known/jwks.json
+        Auth0-->>Auth: JWKS (RSA public keys)
+        Auth->>Auth: Cache JWKS
+    end
+
+    Auth->>Auth: Decode JWT (RS256)<br/>Validate issuer, expiry, audience
+    Auth->>Auth: Validate DPoP proof:<br/>1. Verify dpop+jwt typ<br/>2. Decode with embedded JWK<br/>3. Match htm (method) & htu (URL)<br/>4. Check iat freshness (±5 min)<br/>5. Replay check (jti cache)<br/>6. Thumbprint: JWK → SHA-256 = cnf.jkt<br/>7. ath binding: SHA-256(token) = ath
+
+    Auth-->>API: AccessTokenClaims { sub, email, roles, … }
+    API-->>Edge: 200 OK + response body
+    Edge-->>Client: 200 OK
+
+    Note over Client,Auth0: Flow 2 — Machine-to-Machine (Client Credentials)
+
+    participant M2M as M2M Service
+
+    M2M->>Auth0: POST /oauth/token<br/>client_id + client_secret + audience
+    Auth0-->>M2M: Access Token (gty=client-credentials)
+
+    M2M->>Edge: GET /auth/m2m-check<br/>Authorization: Bearer {token}
+    Edge->>API: Forward request
+
+    API->>Auth: M2MAuthClaims extractor
+    Auth->>Auth: Decode JWT (RS256, no DPoP)<br/>Validate issuer, expiry
+    Auth->>Auth: Verify gty = client-credentials
+    Auth->>Auth: Verify required scope present
+
+    Auth-->>API: M2MTokenClaims { sub, azp, scope, … }
+    API-->>Edge: 200 OK
+    Edge-->>M2M: 200 OK
+```
+
 ## Using the Library
 
 Add to your `Cargo.toml`:
