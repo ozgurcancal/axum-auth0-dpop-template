@@ -28,7 +28,7 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: rust
+          shared-key: rust-1.85
 
       - name: Format check
         run: cargo fmt --all -- --check
