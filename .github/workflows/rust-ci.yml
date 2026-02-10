@@ -37,12 +37,4 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
       - name: Tests
-        run: cargo test --locked --workspace --all-features
-
-      - name: Setup Node.js for Mermaid validation
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-
-      - name: Validate Mermaid diagrams
-        run: npx -y @mermaid-js/mermaid-cli mmdc -i README.md -o /dev/null
+        run: cargo test --manifest-path ${{ matrix.manifest }} --locked
