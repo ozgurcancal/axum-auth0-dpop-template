@@ -1,7 +1,8 @@
 [package]
 name = "axum-auth0-dpop"
 version = "0.1.0"
-edition = "2021"
+edition.workspace = true
+rust-version.workspace = true
 description = "Reusable Auth0 + DPoP authentication library for Axum services"
 license = "MIT"
 repository = "https://github.com/ozgurcancal/axum-auth0-dpop-template"
